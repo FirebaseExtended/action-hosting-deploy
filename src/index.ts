@@ -23,6 +23,7 @@ import {
 } from "@actions/core";
 import { context, getOctokit } from "@actions/github";
 import { existsSync } from "fs";
+import { resolve } from "path";
 import { createCheck } from "./createCheck";
 import { createGacFile } from "./createGACFile";
 import {
@@ -52,6 +53,17 @@ const disableComment = getInput("disableComment");
 const force = getInput("force") === "true";
 
 async function run() {
+  if (
+    !googleApplicationCredentials &&
+    !process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim() &&
+    !process.env.FIREBASE_TOKEN?.trim()
+  ) {
+    setFailed(
+      "No credentials found. Provide the `firebaseServiceAccount` input or authenticate beforehand (for example, with `google-github-actions/auth@v3`, which sets `GOOGLE_APPLICATION_CREDENTIALS`)."
+    );
+    return;
+  }
+
   const isPullRequest = !!context.payload.pull_request;
 
   let finish = (details: Object) => console.log(details);
@@ -63,6 +75,10 @@ async function run() {
     startGroup("Verifying firebase.json exists");
 
     if (entryPoint !== ".") {
+      const envGac = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
+      if (envGac) {
+        process.env.GOOGLE_APPLICATION_CREDENTIALS = resolve(envGac);
+      }
       console.log(`Changing to directory: ${entryPoint}`);
       try {
         process.chdir(entryPoint);
@@ -82,9 +98,17 @@ async function run() {
 
     startGroup("Setting up CLI credentials");
     const gacFilename = await createGacFile(googleApplicationCredentials);
-    console.log(
-      "Created a temporary file with Application Default Credentials."
-    );
+    if (gacFilename) {
+      console.log(
+        "Created a temporary file with Application Default Credentials."
+      );
+    } else if (process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()) {
+      console.log(
+        "Using existing GOOGLE_APPLICATION_CREDENTIALS from the environment."
+      );
+    } else if (process.env.FIREBASE_TOKEN?.trim()) {
+      console.log("Using existing FIREBASE_TOKEN from the environment.");
+    }
     endGroup();
 
     if (isProductionDeploy) {

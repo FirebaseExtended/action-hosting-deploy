@@ -87,6 +87,93 @@ jobs:
           # force: true
 ```
 
+### Authenticate with Workload Identity Federation (recommended)
+
+You can authenticate without a long-lived service account JSON key by running [`google-github-actions/auth@v3`](https://github.com/google-github-actions/auth) before this action and omitting `firebaseServiceAccount`.
+
+Use **Workload Identity Federation through a Service Account** (recommended): follow the [upstream setup guide](https://github.com/google-github-actions/auth#indirect-wif) to bind your Workload Identity Pool to a service account that has the [required IAM roles](./docs/service-account.md). Direct Workload Identity Federation (omitting `service_account` and granting IAM roles to a `principalSet` directly) is **not** recommended here: federated tokens are capped at 10 minutes, and not all Google Cloud or Firebase APIs support `principalSet` identities.
+
+#### Preview channel on PR (WIF)
+
+```yaml
+name: Deploy to Preview Channel
+
+on:
+  pull_request:
+
+jobs:
+  build_and_preview:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      checks: write # Required when passing repoToken on pull requests
+      pull-requests: write # Required for preview URL PR comments (omit if disableComment is true)
+    steps:
+      - uses: actions/checkout@v7 # Must run before google-github-actions/auth
+      # - run: npm ci && npm run build
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: "projects/123456789/locations/global/workloadIdentityPools/my-pool/providers/my-provider"
+          service_account: "my-service-account@your-firebase-project-id.iam.gserviceaccount.com"
+      - uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: "${{ secrets.GITHUB_TOKEN }}"
+          projectId: your-firebase-project-id
+```
+
+#### Live channel on merge (WIF)
+
+```yaml
+name: Deploy to Live Channel
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy_live_website:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7 # Must run before google-github-actions/auth
+      # - run: npm ci && npm run build
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: "projects/123456789/locations/global/workloadIdentityPools/my-pool/providers/my-provider"
+          service_account: "my-service-account@your-firebase-project-id.iam.gserviceaccount.com"
+      - uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          projectId: your-firebase-project-id
+          channelId: live
+```
+
+#### Important WIF requirements
+
+- **Run `actions/checkout` before `google-github-actions/auth`:** `auth` writes its credentials file into `$GITHUB_WORKSPACE`; a later checkout deletes it.
+- **Keep default credential file export enabled:** Leave `create_credentials_file: true` and `export_environment_variables: true` (the defaults; `cleanup_credentials: true` removes the file when the job finishes). Using `token_format: access_token` _instead of_ a credentials file (with `create_credentials_file: false` or `export_environment_variables: false`) does not work because the Firebase CLI reads `GOOGLE_APPLICATION_CREDENTIALS`, not the step output.
+- **Set `permissions:` explicitly on PR workflows:** Defining any `permissions:` block (such as `id-token: write`) resets all unlisted scopes to `none`. When `repoToken` (or `GITHUB_TOKEN`) is supplied on a `pull_request`, this action creates a check run before deploying (outside its error handler), so omitting `checks: write` crashes the step immediately with HTTP `403` (`Resource not accessible by integration`)—even when `disableComment: true`. Include `pull-requests: write` to post or update preview URL comments, or omit `repoToken` to require only `contents: read` and `id-token: write`. (GitHub does not grant `id-token: write` on `pull_request` events from public forks.)
+- **Prevent uploading `gha-creds-*.json`:** `google-github-actions/auth` writes `gha-creds-*.json` into `$GITHUB_WORKSPACE`, containing the live GitHub OIDC request bearer token (or the private key JSON if using `credentials_json`). Add `gha-creds-*.json` to `.gitignore` and—especially if `hosting.public` is `"."` (or the repo root)—add `"**/gha-creds-*.json"` to `hosting.ignore` in `firebase.json`:
+
+  ```json
+  {
+    "hosting": {
+      "public": ".",
+      "ignore": [
+        "firebase.json",
+        "**/.*",
+        "**/node_modules/**",
+        "**/gha-creds-*.json"
+      ]
+    }
+  }
+  ```
+
+- **Store identifiers cleanly:** You may store `workload_identity_provider` and `service_account` in repository variables (`${{ vars.* }}`) or secrets (`${{ secrets.* }}`).
+
 ## Options
 
 ### `firebaseServiceAccount` _{string}_
@@ -99,7 +186,7 @@ to prevent unintended access to your Firebase project. Set it in the "Secrets" a
 of your repository settings and add it as `FIREBASE_SERVICE_ACCOUNT`:
 `https://github.com/USERNAME/REPOSITORY/settings/secrets`.
 
-If not provided, the action will attempt to use the default application credentials configured in your environment.
+If omitted, the action uses `GOOGLE_APPLICATION_CREDENTIALS` from the environment (see [Authenticate with Workload Identity Federation](#authenticate-with-workload-identity-federation-recommended)) and fails fast if no credentials are configured.
 
 ### `repoToken` _{string}_
 
