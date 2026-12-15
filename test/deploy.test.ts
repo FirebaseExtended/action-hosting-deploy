@@ -229,4 +229,68 @@ describe("deploy", () => {
       expect(deployFlags).toContain("--force");
     });
   });
+
+  describe("credentials environment", () => {
+    let originalGac: string | undefined;
+
+    beforeEach(() => {
+      originalGac = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+      delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+      // @ts-ignore read-only property
+      exec.exec = jest.fn(fakeExec);
+    });
+
+    afterEach(() => {
+      if (originalGac === undefined) {
+        delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+      } else {
+        process.env.GOOGLE_APPLICATION_CREDENTIALS = originalGac;
+      }
+    });
+
+    const targets: Array<[string, (gacFilename: string) => Promise<unknown>]> =
+      [
+        [
+          "deployPreview",
+          (gacFilename) => deployPreview(gacFilename, baseChannelDeployConfig),
+        ],
+        [
+          "deployProductionSite",
+          (gacFilename) =>
+            deployProductionSite(gacFilename, baseLiveDeployConfig),
+        ],
+      ];
+
+    describe.each(targets)("%s", (_name, runDeploy) => {
+      it("omits GOOGLE_APPLICATION_CREDENTIALS when gacFilename is empty and env var is unset", async () => {
+        await runDeploy("");
+
+        // @ts-ignore Jest adds a magic "mock" property
+        const env = exec.exec.mock.calls[0][2].env;
+        expect("GOOGLE_APPLICATION_CREDENTIALS" in env).toBe(false);
+      });
+
+      it("preserves process.env.GOOGLE_APPLICATION_CREDENTIALS when gacFilename is empty", async () => {
+        process.env.GOOGLE_APPLICATION_CREDENTIALS = "/tmp/gha-creds-123.json";
+
+        await runDeploy("");
+
+        // @ts-ignore Jest adds a magic "mock" property
+        const env = exec.exec.mock.calls[0][2].env;
+        expect(env.GOOGLE_APPLICATION_CREDENTIALS).toBe(
+          "/tmp/gha-creds-123.json"
+        );
+      });
+
+      it("overrides process.env.GOOGLE_APPLICATION_CREDENTIALS when gacFilename is non-empty", async () => {
+        process.env.GOOGLE_APPLICATION_CREDENTIALS = "/tmp/gha-creds-123.json";
+
+        await runDeploy("/tmp/from-input.json");
+
+        // @ts-ignore Jest adds a magic "mock" property
+        const env = exec.exec.mock.calls[0][2].env;
+        expect(env.GOOGLE_APPLICATION_CREDENTIALS).toBe("/tmp/from-input.json");
+      });
+    });
+  });
 });
